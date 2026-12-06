@@ -1,284 +1,317 @@
-"""
-ISM2411 Lab 15 — Aggregate & Chart — Capstone Warm-up
-Name: Carolyn Flubacher
-Run command: python aggregate.py
-"""
+from pathlib import Path
+import re
 
-# ==========================================
-# IMPORT LIBRARIES AND LOAD DATA
-# ==========================================
+import matplotlib
 
-import pandas as pd
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
-import seaborn as sns
-
-df = pd.read_csv("data/clean_sales.csv", parse_dates=["order_date"])
-
-print("DATASET LOADED")
-print(df.head())
-print()
-
-# ==========================================
-# EXERCISE 1 — Q1: REVENUE BY REGION
-# ==========================================
-
-# Business question: Which region generates the most revenue?
-
-region_revenue = (
-    df.groupby("region")["revenue"]
-    .sum()
-    .reset_index()
-    .sort_values("revenue", ascending=False)
-)
-
-print("Q1: Revenue by Region")
-print(region_revenue)
-
-top_region = region_revenue.iloc[0]
-
-print(
-    f"The top region is {top_region['region']} "
-    f"with ${top_region['revenue']:,.2f} in revenue."
-)
-
-# Seaborn bar chart
-plt.figure(figsize=(9, 6))
-
-sns.barplot(
-    data=region_revenue,
-    x="region",
-    y="revenue",
-    color="steelblue"
-)
-
-plt.title("Total Revenue by Region")
-plt.xlabel("Region")
-plt.ylabel("Total Revenue ($)")
-plt.tight_layout()
-plt.savefig("charts/q1_revenue_by_region.png")
-plt.show()
+import pandas as pd
+from matplotlib.backends.backend_pdf import PdfPages
 
 
-# ==========================================
-# EXERCISE 2 — Q2: MONTHLY REVENUE TREND
-# ==========================================
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+CHARTS_DIR = ROOT / "charts"
+INPUT_FILE = DATA_DIR / "capstone_retail.csv"
+CLEAN_FILE = DATA_DIR / "clean_data.csv"
+REPORT_FILE = ROOT / "capstone_report.pdf"
 
-# Business question: Which month generates the most revenue?
-
-df["month"] = df["order_date"].dt.month
-
-monthly_revenue = (
-    df.groupby("month")["revenue"]
-    .sum()
-    .reindex(range(1, 13), fill_value=0)
-)
-
-peak_month = monthly_revenue.idxmax()
-peak_revenue = monthly_revenue.max()
-average_revenue = monthly_revenue.mean()
-
-percentage_above_average = (
-    (peak_revenue - average_revenue) / average_revenue
-) * 100
-
-print("\nQ2: Monthly Revenue")
-print(monthly_revenue)
-
-print(
-    f"Month {peak_month} is the peak month with "
-    f"${peak_revenue:,.2f} in revenue, "
-    f"which is {percentage_above_average:.2f}% above average."
-)
-
-plt.figure(figsize=(10, 6))
-
-plt.plot(
-    monthly_revenue.index,
-    monthly_revenue.values,
-    marker="o",
-    color="green",
-    linewidth=2
-)
-
-plt.xticks(range(1, 13))
-plt.title("Monthly Revenue Trend")
-plt.xlabel("Month")
-plt.ylabel("Total Revenue ($)")
-plt.grid(True)
-plt.tight_layout()
-plt.savefig("charts/q2_monthly_trend.png")
-plt.show()
+REQUIRED_COLUMNS = {
+    "order_date",
+    "product_category",
+    "region",
+    "unit_price",
+    "quantity_sold",
+    "customer_segment",
+}
+RETURN_COLUMNS = {
+    "return",
+    "returned",
+    "is_returned",
+    "return_status",
+    "return_flag",
+    "returned_flag",
+}
 
 
-# ==========================================
-# EXERCISE 3 — Q3: ORDER SIZE DISTRIBUTION
-# ==========================================
+def normalize_column_name(name: object) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(name).strip().lower()).strip("_")
 
-# Business question: How are order values distributed?
 
-mean_order = df["revenue"].mean()
-median_order = df["revenue"].median()
-skewness = df["revenue"].skew()
+def load_and_clean_data() -> tuple[pd.DataFrame, int, str | None, int]:
+    if not INPUT_FILE.is_file():
+        raise FileNotFoundError(f"Dataset not found: {INPUT_FILE}")
 
-print("\nQ3: Order Size Distribution")
-print(f"Mean order size: ${mean_order:,.2f}")
-print(f"Median order size: ${median_order:,.2f}")
+    raw = pd.read_csv(INPUT_FILE)
+    raw.columns = [normalize_column_name(column) for column in raw.columns]
 
-if skewness > 0.5:
-    distribution = "right-skewed"
-    explanation = (
-        "The mean can be pulled upward by unusually large orders, "
-        "so the median may better represent a typical order."
+    missing_columns = REQUIRED_COLUMNS - set(raw.columns)
+    if missing_columns:
+        missing = ", ".join(sorted(missing_columns))
+        raise ValueError(f"Dataset is missing required columns: {missing}")
+
+    rows_loaded = len(raw)
+    data = raw.copy()
+    data["order_date"] = pd.to_datetime(data["order_date"], errors="coerce")
+    data["product_category"] = (
+        data["product_category"]
+        .astype("string")
+        .str.replace(r"\s+", " ", regex=True)
+        .str.strip()
+        .str.title()
+        .replace({"Electronix": "Electronics", "Furnitu Re": "Furniture"})
     )
-elif skewness < -0.5:
-    distribution = "left-skewed"
-    explanation = (
-        "The mean can be pulled downward by unusually small orders, "
-        "so the median may better represent a typical order."
+    data["customer_segment"] = (
+        data["customer_segment"].astype("string").str.strip().str.title()
     )
-else:
-    distribution = "approximately symmetric"
-    explanation = (
-        "The mean and median are relatively similar, "
-        "so either can represent a typical order."
+    data["region"] = data["region"].astype("string").str.strip().str.title()
+    data["unit_price"] = pd.to_numeric(
+        data["unit_price"]
+        .astype("string")
+        .str.replace(r"[$,]", "", regex=True)
+        .str.strip(),
+        errors="coerce",
+    )
+    data["quantity_sold"] = pd.to_numeric(data["quantity_sold"], errors="coerce")
+
+    return_column = next(
+        (column for column in data.columns if column in RETURN_COLUMNS),
+        None,
     )
 
-print(
-    f"The distribution is {distribution}. {explanation}"
-)
+    extreme_quantity_rows = int(data["quantity_sold"].gt(100).sum())
+    required_values = [
+        "order_date",
+        "product_category",
+        "unit_price",
+        "quantity_sold",
+        "customer_segment",
+    ]
+    valid_rows = data.dropna(subset=required_values)
+    valid_rows = valid_rows[
+        valid_rows["product_category"].ne("")
+        & valid_rows["customer_segment"].ne("")
+        & valid_rows["unit_price"].gt(0)
+        & valid_rows["quantity_sold"].gt(0)
+        & valid_rows["quantity_sold"].le(100)
+    ].copy()
+    valid_rows["region"] = valid_rows["region"].fillna("Unknown").replace("", "Unknown")
+    valid_rows["revenue"] = valid_rows["unit_price"] * valid_rows["quantity_sold"]
+    valid_rows = valid_rows.dropna(subset=["revenue"])
 
-plt.figure(figsize=(9, 6))
-
-plt.hist(
-    df["revenue"],
-    bins=20,
-    color="orange",
-    edgecolor="black"
-)
-
-plt.title("Order Size Distribution")
-plt.xlabel("Order Revenue ($)")
-plt.ylabel("Number of Orders")
-plt.tight_layout()
-plt.savefig("charts/q3_order_distribution.png")
-plt.show()
-
-
-# ==========================================
-# EXERCISE 4 — Q4: YOUR OWN BUSINESS QUESTION
-# ==========================================
-
-# Business question: Which product categories generate the most revenue?
-# A bar chart is appropriate because it makes comparing
-# revenue across different product categories easy.
-
-category_revenue = (
-    df.groupby("product_category")["revenue"]
-    .sum()
-    .sort_values(ascending=False)
-)
-
-print("\nQ4: Revenue by Product Category")
-print(category_revenue)
-
-plt.figure(figsize=(11, 6))
-
-category_revenue.plot(
-    kind="bar",
-    color="purple",
-    edgecolor="black"
-)
-
-plt.title("Total Revenue by Product Category")
-plt.xlabel("Product Category")
-plt.ylabel("Total Revenue ($)")
-plt.xticks(rotation=45, ha="right")
-plt.tight_layout()
-plt.savefig("charts/q4_custom.png")
-plt.show()
+    return valid_rows, rows_loaded, return_column, extreme_quantity_rows
 
 
-# ==========================================
-# EXERCISE 5 — SEABORN VERSION
-# ==========================================
+def make_bar_chart(
+    values: pd.Series,
+    title: str,
+    x_label: str,
+    y_label: str,
+    color: str,
+) -> plt.Figure:
+    figure, axis = plt.subplots(figsize=(10, 6))
+    values.sort_values(ascending=False).plot(kind="bar", ax=axis, color=color)
+    axis.set_title(title)
+    axis.set_xlabel(x_label)
+    axis.set_ylabel(y_label)
+    axis.tick_params(axis="x", labelrotation=35)
+    for label in axis.get_xticklabels():
+        label.set_horizontalalignment("right")
+    figure.tight_layout()
+    return figure
 
-# Q1 was created using Seaborn instead of Matplotlib.
-# Difference: Seaborn requires less code to create a
-# professional-looking bar chart with its built-in styling.
+
+def make_return_chart(return_rates: pd.Series | None) -> plt.Figure:
+    figure, axis = plt.subplots(figsize=(10, 6))
+    if return_rates is None:
+        axis.text(
+            0.5,
+            0.5,
+            "Return rate unavailable\n"
+            "The source dataset has no usable return-status field\n"
+            "or return transaction records.",
+            ha="center",
+            va="center",
+            fontsize=14,
+            transform=axis.transAxes,
+        )
+        axis.set_axis_off()
+    else:
+        return_rates.sort_values(ascending=False).plot(
+            kind="bar",
+            ax=axis,
+            color="darkorange",
+        )
+        axis.set_xlabel("Product Category")
+        axis.set_ylabel("Return Rate (%)")
+        axis.tick_params(axis="x", labelrotation=35)
+        for label in axis.get_xticklabels():
+            label.set_horizontalalignment("right")
+    axis.set_title("Return Rate by Product Category")
+    figure.tight_layout()
+    return figure
 
 
-# ==========================================
-# EXERCISE 6 — MULTIPLE AGGREGATIONS
-# ==========================================
+def create_report(
+    clean_data: pd.DataFrame,
+    rows_loaded: int,
+    extreme_quantity_rows: int,
+    category_revenue: pd.Series,
+    segment_revenue: pd.Series,
+    return_rates: pd.Series | None,
+    figures: list[plt.Figure],
+) -> None:
+    with PdfPages(REPORT_FILE) as report:
+        summary, axis = plt.subplots(figsize=(8.5, 11))
+        axis.axis("off")
+        lines = [
+            "Retail Sales Capstone Report",
+            "",
+            f"Rows loaded: {rows_loaded:,}",
+            f"Rows retained after cleaning: {len(clean_data):,}",
+            f"Rows removed: {rows_loaded - len(clean_data):,}",
+            f"Extreme quantities over 100 removed: {extreme_quantity_rows:,}",
+            f"Total revenue: ${clean_data['revenue'].sum():,.2f}",
+            "",
+            "Cleaning notes:",
+            "Invalid dates, missing required values, and non-positive prices",
+            "or quantities were removed. Quantities over 100 were treated as",
+            "outliers; missing regions are labeled Unknown.",
+            "",
+            "Top product category:",
+            f"{category_revenue.index[0]} — ${category_revenue.iloc[0]:,.2f}",
+            "",
+            "Top customer segment:",
+            f"{segment_revenue.index[0]} — ${segment_revenue.iloc[0]:,.2f}",
+            "",
+        ]
+        if return_rates is None:
+            lines.extend(
+                [
+                    "Return-rate analysis: unavailable.",
+                    "The source CSV contains no return-status field or return",
+                    "transaction records. No return rate was estimated.",
+                ]
+            )
+        else:
+            top_return_category = return_rates.idxmax()
+            lines.extend(
+                [
+                    "Highest return-rate category:",
+                    f"{top_return_category} — "
+                    f"{return_rates.loc[top_return_category]:.2f}%",
+                ]
+            )
+        axis.text(
+            0.08,
+            0.92,
+            "\n".join(lines),
+            va="top",
+            fontsize=13,
+            family="sans-serif",
+        )
+        summary.tight_layout()
+        report.savefig(summary)
+        plt.close(summary)
 
-# Business question: Which region has the most orders
-# and which has the highest average order value?
+        for figure in figures:
+            report.savefig(figure)
 
-region_stats = (
-    df.groupby("region")
-    .agg(
-        total_revenue=("revenue", "sum"),
-        order_count=("order_id", "count")
+
+def main() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    clean_data, rows_loaded, return_column, extreme_quantity_rows = (
+        load_and_clean_data()
     )
-    .reset_index()
-)
+    clean_data.to_csv(CLEAN_FILE, index=False)
 
-region_stats["average_order_value"] = (
-    region_stats["total_revenue"] / region_stats["order_count"]
-)
+    category_revenue = clean_data.groupby("product_category")["revenue"].sum()
+    segment_revenue = clean_data.groupby("customer_segment")["revenue"].sum()
 
-print("\nQ6: Multiple Aggregations")
-print(region_stats)
+    return_rates = None
+    if return_column is not None:
+        status = (
+            clean_data[return_column]
+            .astype("string")
+            .str.strip()
+            .str.lower()
+        )
+        return_status = pd.Series(pd.NA, index=status.index, dtype="boolean")
+        return_status.loc[status.isin({"1", "true", "yes", "y", "returned"})] = True
+        return_status.loc[status.isin({"0", "false", "no", "n", "not returned"})] = (
+            False
+        )
+        calculated_rates = (
+            return_status.groupby(clean_data["product_category"])
+            .mean()
+            .mul(100)
+        )
+        if calculated_rates.notna().any():
+            return_rates = calculated_rates.dropna()
 
-most_orders = region_stats.loc[
-    region_stats["order_count"].idxmax()
-]
+    category_figure = make_bar_chart(
+        category_revenue,
+        "Revenue by Product Category",
+        "Product Category",
+        "Revenue ($)",
+        "steelblue",
+    )
+    return_figure = make_return_chart(return_rates)
+    segment_figure = make_bar_chart(
+        segment_revenue,
+        "Revenue by Customer Segment",
+        "Customer Segment",
+        "Revenue ($)",
+        "seagreen",
+    )
 
-highest_aov = region_stats.loc[
-    region_stats["average_order_value"].idxmax()
-]
+    chart_paths = [
+        CHARTS_DIR / "category_revenue.png",
+        CHARTS_DIR / "return_rate.png",
+        CHARTS_DIR / "segment_revenue.png",
+    ]
+    figures = [category_figure, return_figure, segment_figure]
+    for figure, path in zip(figures, chart_paths):
+        figure.savefig(path, dpi=150, bbox_inches="tight")
 
-print(
-    f"Region {most_orders['region']} has the most orders "
-    f"with {most_orders['order_count']} orders."
-)
+    create_report(
+        clean_data,
+        rows_loaded,
+        extreme_quantity_rows,
+        category_revenue,
+        segment_revenue,
+        return_rates,
+        figures,
+    )
+    for figure in figures:
+        plt.close(figure)
 
-print(
-    f"Region {highest_aov['region']} has the highest "
-    f"average order value at "
-    f"${highest_aov['average_order_value']:,.2f}."
-)
+    print(f"Rows loaded: {rows_loaded:,}")
+    print(f"Rows retained after cleaning: {len(clean_data):,}")
+    print(f"Rows removed: {rows_loaded - len(clean_data):,}")
+    print(f"Extreme quantities over 100 removed: {extreme_quantity_rows:,}")
+    print("\nRevenue by product category:")
+    print(category_revenue.sort_values(ascending=False).to_string())
+    print("\nRevenue by customer segment:")
+    print(segment_revenue.sort_values(ascending=False).to_string())
+    if return_rates is None:
+        print(
+            "\nReturn rates unavailable: the source CSV has no return-status "
+            "field or return transaction records."
+        )
+    else:
+        print("\nReturn rate by product category (%):")
+        print(return_rates.sort_values(ascending=False).round(2).to_string())
 
-# Answer: The region with the most orders is shown above.
-# The region with the highest average order value is also shown above.
+    print("\nGenerated charts:")
+    for path in chart_paths:
+        print(f"  {path.relative_to(ROOT)}")
+    print(f"PDF report: {REPORT_FILE.relative_to(ROOT)}")
+    print(f"Capstone complete. Clean data saved to {CLEAN_FILE.relative_to(ROOT)}")
 
 
-# ==========================================
-# EXERCISE 7 — NOTEBOOK TIDY-UP
-# ==========================================
-
-# This is a Python script, so section comment blocks
-# are included before each chart as required.
-
-
-# ==========================================
-# REFLECTION — SELF-ASSESSMENT
-# ==========================================
-
-# 1. All four charts have titles and labels to help someone
-# understand the main findings. The titles and labels make
-# it easier to compare revenue and understand the data.
-
-# 2. The three required chart findings are printed above:
-# Q1: Top region and its total revenue.
-# Q2: Peak month and percentage above average.
-# Q3: Mean, median, and distribution shape.
-
-# 3. The most difficult part was grouping the data,
-# calculating percentages, and creating different charts.
-# I also had to make sure the charts were saved in the
-# correct folder. This lab helped me practice skills
-# that I will need for the capstone.
-
-print("\nALL LAB 15 EXERCISES COMPLETED!")
-print("Check the charts folder for all four saved charts.")
+if __name__ == "__main__":
+    main()
